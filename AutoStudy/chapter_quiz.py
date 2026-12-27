@@ -415,10 +415,13 @@ def fill_quiz(frame, active, report, solve=None, diagnostics=None, attempt=None)
             problem = apply_answer(root, current, answer, active)
             if problem == 'AI 未给出可用答案':
                 retry_screenshot = None if current.image else root.screenshot(timeout=5000, scale='css')
-                retry_answer = solve(
-                    [dict(current.description, 已填写=current.values if not current.description['选项'] else [])],
-                    retry_screenshot or screenshot,
-                )[0]
+                try:
+                    retry_answer = solve(
+                        [dict(current.description, 已填写=current.values if not current.description['选项'] else [])],
+                        retry_screenshot or screenshot,
+                    )[0]
+                except QuizError:
+                    retry_answer = []
                 current = read_question(root)
                 if not current or current.description != original.description:
                     raise QuizReload('填写前题目发生变化')

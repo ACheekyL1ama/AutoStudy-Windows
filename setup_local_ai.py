@@ -97,6 +97,9 @@ def install_runtime():
                 raise RuntimeError('ZIP CRC verification failed')
             z.extractall(target)
         print('Official Ollama SHA256 and ZIP CRC verified', flush=True)
+        archive.unlink(missing_ok=True)
+        for path in parts:
+            path.unlink(missing_ok=True)
 
 
 def pull_model():
@@ -138,6 +141,13 @@ def pull_model():
                     return
                 raise RuntimeError('下载连接结束，但 Ollama 还没有登记模型')
             except (requests.RequestException, RuntimeError, ValueError) as error:
+                message = str(error)
+                if 'redirect target not allowed' in message or 'resolves to non-public 198.18.' in message:
+                    raise RuntimeError(
+                        '检测到代理软件的 Fake-IP 拦截了 Ollama 模型下载（解析为非公网 IP 198.18.x.x）。\n'
+                        '请在代理软件（如 Clash / Mihomo）中临时关闭 Fake-IP（切换为 Redir-Host）、'
+                        '或在 fake-ip-filter 加入 +.r2.cloudflarestorage.com、或临时关闭代理直连后重新双击 Install-AI.bat。'
+                    ) from error
                 print(f'第 {attempt} 次下载中断。{error}', flush=True)
                 if attempt == 3:
                     raise RuntimeError('下载暂未完成，请恢复网络后再次运行安装程序。') from error

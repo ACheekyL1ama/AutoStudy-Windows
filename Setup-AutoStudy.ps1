@@ -141,6 +141,10 @@ if ($hasWheels) {
         if ($code -ne 0) {
             Write-Host '正在使用兼容版本重试安装 Python 依赖...'
             $code = Invoke-Live -Exe $python -Arguments @('-m', 'pip', '--disable-pip-version-check', 'install', 'beautifulsoup4', 'playwright', 'requests')
+        }
+        if ($code -ne 0) {
+            Write-Host '正在切换国内镜像源重试安装 Python 依赖...'
+            $code = Invoke-Live -Exe $python -Arguments @('-m', 'pip', '--disable-pip-version-check', 'install', '-i', 'https://pypi.tuna.tsinghua.edu.cn/simple', 'beautifulsoup4', 'playwright', 'requests')
             if ($code -ne 0) { throw 'Could not install Python dependencies. Check your network and retry.' }
         }
     }

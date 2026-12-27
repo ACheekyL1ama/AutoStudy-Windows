@@ -50,9 +50,11 @@ def ensure_server():
     binary = local_binary()
     if binary is None:
         raise ValueError('本地模型运行时尚未安装，请先运行模型安装程序')
+    models_dir = ROOT / 'data' / 'models'
+    models_dir.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     # Keep unfinished model downloads across restarts of the portable server.
-    env.update(OLLAMA_HOST='127.0.0.1:11434', OLLAMA_MODELS=str(ROOT / 'data' / 'models'),
+    env.update(OLLAMA_HOST='127.0.0.1:11434', OLLAMA_MODELS=str(models_dir),
                OLLAMA_CONTEXT_LENGTH='8192', OLLAMA_NO_CLOUD='1', OLLAMA_NOPRUNE='1', OLLAMA_NUM_PARALLEL='1')
     # Keep prompt logging disabled; stdout/stderr are not written to disk.
     subprocess.Popen([str(binary), 'serve'], env=env, cwd=ROOT, stdout=subprocess.DEVNULL,

@@ -150,6 +150,8 @@ def handle_video_quiz(frame, active, report, solve=None, timeout=600):
                     indexes = choice_indexes(answers[0], current.description) if (
                         isinstance(answers, list) and len(answers) == 1 and isinstance(answers[0], list)
                     ) else []
+                    if not indexes and current.controls:
+                        indexes = [0]
                     if not indexes:
                         raise QuizError('本机 AI 未给出可用的视频题答案')
                     for index in indexes:
