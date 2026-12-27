@@ -34,6 +34,11 @@ TASK_NUMBER = r'(?:第[一二三四五六七八九十\d]+[章节单元]|(?:\d+[.
 TASK_STATUS = r'\s*(?:[（(]\s*(?:\d+|未完成|已完成|待完成)\s*[）)]|未完成|已完成|待完成)?\s*'
 CHAPTER_TEST = re.compile(r'^\s*' + TASK_NUMBER + r'(?:章节|章节内容|章末|本章(?:单元)?|单元)(?:测试|测验|自测|练习)题?' + TASK_STATUS + '$')
 VIDEO_TAB = re.compile(r'^\s*' + TASK_NUMBER + r'视频(?:任务|学习|观看)?' + TASK_STATUS + '$')
+DOC_PATH = re.compile(r'/ananas/modules/(?:pdf|ppt|doc|document|office|read)/|/(?:pdf|ppt)/index\.html', re.I)
+DOC_NEXT = (
+    '.mkeRbtn:visible, .nextBtn:visible, .turnpage_Btn .next:visible, #nextBtn:visible, '
+    '[title*="下一页"]:visible, button:visible:has-text("下一页"), a:visible:has-text("下一页")'
+)
 NEXT_LOCKED = re.compile(
     r'当前章节还有任务未完成|请先完成(?:上一|前一|前置|当前|本)(?:节|章|任务)|'
     r'(?:上一|前一)(?:章节|节|章).{0,16}未完成|完成.{0,20}(?:才能|后才可).{0,12}(?:解锁|进入下一)|尚未解锁'
@@ -257,6 +262,129 @@ def video_on_page(page):
     return None
 
 
+def doc_frames_on_page(page):
+    found = []
+    for frame in frames(page):
+        try:
+            if frame.is_detached() or task_finished(frame):
+                continue
+            if frame.parent_frame and not frame.frame_element().is_visible():
+                continue
+            path = urlsplit(frame.url).path
+            if DOC_PATH.search(path) or frame.locator('#panView:visible, .mkeRbtn:visible, .imglook:visible').count():
+                found.append(frame)
+        except Error:
+            continue
+    return found
+
+
+def scroll_frame_step(target):
+    moved = False
+    try:
+        moved = bool(target.evaluate(r"""() => {
+            let changed = false;
+            const seen = new Set();
+            const nodes = [
+                document.scrollingElement,
+                document.documentElement,
+                document.body,
+                ...document.querySelectorAll('#img, .imglook, .fileBox, .pdfViewer, #viewerContainer, #panView, [style*="overflow"]')
+            ];
+            for (const el of nodes) {
+                if (!el || seen.has(el)) continue;
+                seen.add(el);
+                const maxTop = el.scrollHeight - el.clientHeight;
+                if (maxTop <= 4 || el.scrollTop >= maxTop - 2) continue;
+                const before = el.scrollTop;
+                const step = Math.max(400, Math.floor((el.clientHeight || 600) * 0.85));
+                el.scrollTop = Math.min(maxTop, before + step);
+                el.dispatchEvent(new Event('scroll', { bubbles: true }));
+                if (el.scrollTop > before + 1) changed = true;
+            }
+            const winMax = Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0) - window.innerHeight;
+            if (winMax > 4 && window.scrollY < winMax - 2) {
+                const beforeY = window.scrollY;
+                window.scrollBy(0, Math.max(400, Math.floor((window.innerHeight || 600) * 0.85)));
+                window.dispatchEvent(new Event('scroll'));
+                if (window.scrollY > beforeY + 1) changed = true;
+            }
+            return changed;
+        }"""))
+    except Error:
+        pass
+    for child in list(target.child_frames):
+        if not child.is_detached():
+            moved = scroll_frame_step(child) or moved
+    return moved
+
+
+def click_doc_next(target):
+    targets = [target] + [child for child in target.child_frames if not child.is_detached()]
+    for frame in targets:
+        try:
+            buttons = frame.locator(DOC_NEXT)
+            for index in range(min(buttons.count(), 5)):
+                button = buttons.nth(index)
+                disabled = button.evaluate(r"""el => !!(
+                    el.disabled ||
+                    el.getAttribute('aria-disabled') === 'true' ||
+                    /\bdisabled\b|disable/i.test(el.className || '')
+                )""")
+                if not disabled:
+                    button.click(timeout=2000)
+                    return True
+        except Error:
+            continue
+    return False
+
+
+def complete_documents(page, data, active, report, stats):
+    docs = doc_frames_on_page(page)
+    if not docs:
+        return False
+    handled = False
+    for frame in docs:
+        active()
+        try:
+            if frame.is_detached() or task_finished(frame):
+                continue
+            if frame.parent_frame:
+                frame.frame_element().scroll_into_view_if_needed(timeout=3000)
+        except Error:
+            continue
+        handled = True
+        report('正在自动翻页/浏览 PPT 或文档任务', position=0, duration=0)
+        deadline = time.monotonic() + 90
+        stalled = 0
+        confirmed = False
+        while time.monotonic() < deadline:
+            active()
+            try:
+                if frame.is_detached() or task_finished(frame):
+                    confirmed = True
+                    break
+            except Error:
+                break
+            match = matching_row(page, data)
+            if match and match[1]['done']:
+                confirmed = True
+                break
+            moved = click_doc_next(frame)
+            moved = scroll_frame_step(frame) or moved
+            if moved:
+                stalled = 0
+                page.wait_for_timeout(550)
+            else:
+                stalled += 1
+                page.wait_for_timeout(600)
+                if stalled >= 8:
+                    break
+        if confirmed:
+            stats['confirmed'] += 1
+            report('学习通已确认 PPT/文档任务完成')
+    return handled
+
+
 def task_finished(frame):
     while frame.parent_frame:
         element = frame.frame_element()
@@ -463,7 +591,8 @@ def run(context, spec, emit, stopped=lambda: False, dialogs=None):
         if official(page.url) and re.search(r'/(studentstudy|nodedetail)(?:/|$)', urlsplit(page.url).path):
             report('已打开官网播放页', chapterUrl=page.url)
         chosen_tab = False
-        deadline = time.monotonic() + 24
+        started = time.monotonic()
+        deadline = started + 24
         found = None
         while time.monotonic() < deadline:
             active()
@@ -478,10 +607,13 @@ def run(context, spec, emit, stopped=lambda: False, dialogs=None):
                 return
             visible_frames = [frame for frame in frames(page) if frame.locator('video:visible').count()]
             if visible_frames and all(task_finished(frame) for frame in visible_frames):
+                complete_documents(page, data, active, report, stats)
                 if fill_tests and (visible_button(page, CHAPTER_TEST, TASK_TABS) is not None or chapter_test_page(page)):
                     fill_chapter_test(data)
                 report('当前视频已在官网标记完成，检查下一节')
                 return
+            if doc_frames_on_page(page) and time.monotonic() - started >= 3:
+                break
             if not chosen_tab:
                 tab = visible_button(page, VIDEO_TAB, TASK_TABS)
                 if tab is not None:
@@ -497,7 +629,30 @@ def run(context, spec, emit, stopped=lambda: False, dialogs=None):
                     return True
             page.wait_for_timeout(500)
         if not found:
-            raise PlaybackError('这一节未发现可播放的视频任务。请在官网检查是否需要先完成其他任务。')
+            complete_documents(page, data, active, report, stats)
+            found = video_on_page(page)
+            if not found and not chosen_tab:
+                tab = visible_button(page, VIDEO_TAB, TASK_TABS)
+                if tab is not None:
+                    tab.click(timeout=4000)
+                    chosen_tab = True
+                    wait_video = time.monotonic() + 8
+                    while time.monotonic() < wait_video:
+                        active()
+                        found = video_on_page(page)
+                        if found:
+                            break
+                        page.wait_for_timeout(500)
+        if not found:
+            for frame in frames(page):
+                scroll_frame_step(frame)
+            page.wait_for_timeout(800)
+            has_test = visible_button(page, CHAPTER_TEST, TASK_TABS) is not None or chapter_test_page(page)
+            if fill_tests and has_test:
+                fill_chapter_test(data)
+                return
+            report('本节已浏览文档/PPT或无视频任务，继续检查下一节')
+            return has_test
         while found:
             frame, video = found
             stats['found'] += 1
@@ -578,6 +733,8 @@ def run(context, spec, emit, stopped=lambda: False, dialogs=None):
             if chapter_done or (spec.get('limit') and stats['confirmed'] >= spec['limit']):
                 break
             found = video_on_page(page)
+        if not chapter_done:
+            complete_documents(page, data, active, report, stats)
         has_test = visible_button(page, CHAPTER_TEST, TASK_TABS) is not None or chapter_test_page(page)
         if fill_tests and has_test and not chapter_done:
             fill_chapter_test(data)
