@@ -90,7 +90,6 @@ def install_runtime():
                 data = path.read_bytes()
                 digest.update(data)
                 out.write(data)
-        expected = asset.get('digest')
         if not expected or expected != 'sha256:' + digest.hexdigest():
             raise RuntimeError('Official release SHA256 verification failed')
         with zipfile.ZipFile(archive) as z:
