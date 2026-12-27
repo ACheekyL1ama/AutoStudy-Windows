@@ -10,20 +10,47 @@ $config = Join-Path $venv 'pyvenv.cfg'
 $wheels = Join-Path $PSScriptRoot 'wheels'
 $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PSScriptRoot '.runtime\playwright'
 
+function Invoke-Quiet {
+    param([string]$Exe, [string[]]$Arguments = @())
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $global:LASTEXITCODE = 0
+        $out = & $Exe @Arguments 2>&1
+        return @{ Code = $LASTEXITCODE; Output = $out }
+    } catch {
+        return @{ Code = 1; Output = @() }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+function Invoke-Live {
+    param([string]$Exe, [string[]]$Arguments = @())
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $global:LASTEXITCODE = 0
+        & $Exe @Arguments | Out-Host
+        return [int]$LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 function Test-PythonCandidate {
-    param([string]$Exe, [string[]]$Args = @())
+    param([string]$Exe, [string[]]$Prefix = @())
     if (!$Exe -or !(Test-Path -LiteralPath $Exe)) { return $null }
     # Skip Windows Store app execution alias stub
     if ($Exe -like '*\WindowsApps\python*.exe') { return $null }
-    try {
-        # No double quotes inside -c string (Windows PowerShell 5.1 strips them)
-        $code = 'import sys; print(sys.version_info[0], sys.version_info[1]); raise SystemExit(0 if sys.version_info >= (3, 10) else 1)'
-        $ver = & $Exe @($Args + @('-c', $code)) 2>$null
-        if ($LASTEXITCODE -eq 0 -and $ver) {
-            return @{ Exe = $Exe; Args = $Args; Version = ($ver | Select-Object -First 1).ToString().Trim() }
+    # No double quotes inside -c string (Windows PowerShell 5.1 strips them)
+    $code = 'import sys; print(sys.version_info[0], sys.version_info[1]); raise SystemExit(0 if sys.version_info >= (3, 10) else 1)'
+    $res = Invoke-Quiet -Exe $Exe -Arguments ($Prefix + @('-c', $code))
+    if ($res.Code -eq 0 -and $res.Output) {
+        $first = ($res.Output | Where-Object { $_ -is [string] } | Select-Object -First 1)
+        if ($first) {
+            return @{ Exe = $Exe; Prefix = $Prefix; Version = ($first.Trim() -replace '\s+', '.') }
         }
-    } catch {
-        return $null
     }
     return $null
 }
@@ -31,13 +58,13 @@ function Test-PythonCandidate {
 function Find-SystemPython {
     # 1. Try commands on PATH (py -3, python, python3)
     foreach ($candidate in @(
-        @{ Exe = 'py'; Args = @('-3') },
-        @{ Exe = 'python'; Args = @() },
-        @{ Exe = 'python3'; Args = @() }
+        @{ Exe = 'py'; Prefix = @('-3') },
+        @{ Exe = 'python'; Prefix = @() },
+        @{ Exe = 'python3'; Prefix = @() }
     )) {
         $cmd = Get-Command $candidate.Exe -ErrorAction SilentlyContinue
         if (!$cmd) { continue }
-        $hit = Test-PythonCandidate -Exe $cmd.Source -Args $candidate.Args
+        $hit = Test-PythonCandidate -Exe $cmd.Source -Prefix $candidate.Prefix
         if ($hit) { return $hit }
     }
 
@@ -84,7 +111,7 @@ if (!$needVenv -and $useBundled) {
 if ($needVenv) {
     Write-Host 'Preparing Python environment...'
     if ($useBundled) {
-        & $bundledPython -m venv $venv
+        $code = Invoke-Live -Exe $bundledPython -Arguments @('-m', 'venv', $venv)
     } else {
         $sysPy = Find-SystemPython
         if (!$sysPy) {
@@ -97,39 +124,39 @@ if ($needVenv) {
             throw 'Python 3.10+ is required.'
         }
         Write-Host ('Using Python: ' + $sysPy.Exe + ' (' + $sysPy.Version + ')')
-        & $sysPy.Exe @($sysPy.Args + @('-m', 'venv', $venv))
+        $code = Invoke-Live -Exe $sysPy.Exe -Arguments ($sysPy.Prefix + @('-m', 'venv', $venv))
     }
-    if ($LASTEXITCODE -ne 0) { throw 'Could not create the Python environment.' }
+    if ($code -ne 0) { throw 'Could not create the Python environment.' }
 }
 
 $hasWheels = (Test-Path -LiteralPath $wheels) -and ((Get-ChildItem -LiteralPath $wheels -Filter '*.whl' -ErrorAction SilentlyContinue | Measure-Object).Count -gt 0)
 if ($hasWheels) {
-    & $python -m pip --isolated --disable-pip-version-check install --quiet --no-index --find-links .\wheels -r requirements-autostudy.txt
-    if ($LASTEXITCODE -ne 0) { throw 'Could not install the bundled Python dependencies.' }
+    $code = Invoke-Live -Exe $python -Arguments @('-m', 'pip', '--isolated', '--disable-pip-version-check', 'install', '--quiet', '--no-index', '--find-links', '.\wheels', '-r', 'requirements-autostudy.txt')
+    if ($code -ne 0) { throw 'Could not install the bundled Python dependencies.' }
 } else {
-    & $python -c 'import bs4, playwright, requests' 2>$null
-    if ($LASTEXITCODE -ne 0) {
+    $check = Invoke-Quiet -Exe $python -Arguments @('-c', 'import bs4, playwright, requests')
+    if ($check.Code -ne 0) {
         Write-Host '首次运行正在在线安装 Python 依赖（beautifulsoup4、playwright、requests）...'
-        & $python -m pip --disable-pip-version-check install -r requirements-autostudy.txt
-        if ($LASTEXITCODE -ne 0) {
+        $code = Invoke-Live -Exe $python -Arguments @('-m', 'pip', '--disable-pip-version-check', 'install', '-r', 'requirements-autostudy.txt')
+        if ($code -ne 0) {
             Write-Host '正在使用兼容版本重试安装 Python 依赖...'
-            & $python -m pip --disable-pip-version-check install beautifulsoup4 playwright requests
-            if ($LASTEXITCODE -ne 0) { throw 'Could not install Python dependencies. Check your network and retry.' }
+            $code = Invoke-Live -Exe $python -Arguments @('-m', 'pip', '--disable-pip-version-check', 'install', 'beautifulsoup4', 'playwright', 'requests')
+            if ($code -ne 0) { throw 'Could not install Python dependencies. Check your network and retry.' }
         }
     }
 }
 
 if ($PythonOnly) { return }
 
-& $python -c 'from AutoStudy.browser_player import installed_browser; raise SystemExit(0 if installed_browser() else 2)'
-if ($LASTEXITCODE -eq 0) { return }
-if ($LASTEXITCODE -ne 2) { throw 'Could not detect Chrome or Edge.' }
+$browserCheck = Invoke-Quiet -Exe $python -Arguments @('-c', 'from AutoStudy.browser_player import installed_browser; raise SystemExit(0 if installed_browser() else 2)')
+if ($browserCheck.Code -eq 0) { return }
+if ($browserCheck.Code -ne 2) { throw 'Could not detect Chrome or Edge.' }
 
-& $python -c 'from pathlib import Path; from playwright.sync_api import sync_playwright; p = sync_playwright().start(); exists = Path(p.chromium.executable_path).is_file(); p.stop(); raise SystemExit(0 if exists else 2)'
-if ($LASTEXITCODE -eq 2) {
+$chromiumCheck = Invoke-Quiet -Exe $python -Arguments @('-c', 'from pathlib import Path; from playwright.sync_api import sync_playwright; p = sync_playwright().start(); exists = Path(p.chromium.executable_path).is_file(); p.stop(); raise SystemExit(0 if exists else 2)')
+if ($chromiumCheck.Code -eq 2) {
     Write-Host 'Downloading Chromium. This is required on the first run.'
-    & $python -m playwright install chromium --no-shell
-    if ($LASTEXITCODE -ne 0) { throw 'Could not download Chromium. Check your connection and retry.' }
-} elseif ($LASTEXITCODE -ne 0) {
+    $code = Invoke-Live -Exe $python -Arguments @('-m', 'playwright', 'install', 'chromium', '--no-shell')
+    if ($code -ne 0) { throw 'Could not download Chromium. Check your connection and retry.' }
+} elseif ($chromiumCheck.Code -ne 0) {
     throw 'Could not locate Chromium.'
 }
