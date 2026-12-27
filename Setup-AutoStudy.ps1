@@ -10,7 +10,26 @@ $config = Join-Path $venv 'pyvenv.cfg'
 $wheels = Join-Path $PSScriptRoot 'wheels'
 $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PSScriptRoot '.runtime\playwright'
 
+function Test-PythonCandidate {
+    param([string]$Exe, [string[]]$Args = @())
+    if (!$Exe -or !(Test-Path -LiteralPath $Exe)) { return $null }
+    # Skip Windows Store app execution alias stub
+    if ($Exe -like '*\WindowsApps\python*.exe') { return $null }
+    try {
+        # No double quotes inside -c string (Windows PowerShell 5.1 strips them)
+        $code = 'import sys; print(sys.version_info[0], sys.version_info[1]); raise SystemExit(0 if sys.version_info >= (3, 10) else 1)'
+        $ver = & $Exe @($Args + @('-c', $code)) 2>$null
+        if ($LASTEXITCODE -eq 0 -and $ver) {
+            return @{ Exe = $Exe; Args = $Args; Version = ($ver | Select-Object -First 1).ToString().Trim() }
+        }
+    } catch {
+        return $null
+    }
+    return $null
+}
+
 function Find-SystemPython {
+    # 1. Try commands on PATH (py -3, python, python3)
     foreach ($candidate in @(
         @{ Exe = 'py'; Args = @('-3') },
         @{ Exe = 'python'; Args = @() },
@@ -18,13 +37,39 @@ function Find-SystemPython {
     )) {
         $cmd = Get-Command $candidate.Exe -ErrorAction SilentlyContinue
         if (!$cmd) { continue }
-        try {
-            $ver = & $cmd.Source @($candidate.Args + @('-c', 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}"); raise SystemExit(0 if sys.version_info >= (3, 10) else 1)')) 2>$null
-            if ($LASTEXITCODE -eq 0 -and $ver) {
-                return @{ Exe = $cmd.Source; Args = $candidate.Args }
+        $hit = Test-PythonCandidate -Exe $cmd.Source -Args $candidate.Args
+        if ($hit) { return $hit }
+    }
+
+    # 2. Scan Windows Registry (even if user forgot to check "Add python.exe to PATH")
+    $regPaths = @()
+    foreach ($root in @('HKCU:\Software\Python\PythonCore', 'HKLM:\Software\Python\PythonCore', 'HKLM:\Software\WOW6432Node\Python\PythonCore')) {
+        if (!(Test-Path -LiteralPath $root)) { continue }
+        Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | Sort-Object Name -Descending | ForEach-Object {
+            $installKey = Join-Path $_.PSPath 'InstallPath'
+            if (Test-Path -LiteralPath $installKey) {
+                $props = Get-ItemProperty -LiteralPath $installKey -ErrorAction SilentlyContinue
+                if ($props.ExecutablePath) { $regPaths += $props.ExecutablePath }
+                elseif ($props.'(default)') { $regPaths += (Join-Path $props.'(default)' 'python.exe') }
             }
-        } catch {
-            continue
+        }
+    }
+    foreach ($exe in ($regPaths | Select-Object -Unique)) {
+        $hit = Test-PythonCandidate -Exe $exe
+        if ($hit) { return $hit }
+    }
+
+    # 3. Scan standard Windows install directories
+    $dirGlobs = @(
+        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python3*\python.exe'),
+        (Join-Path $env:ProgramFiles 'Python3*\python.exe'),
+        'C:\Python3*\python.exe'
+    )
+    foreach ($glob in $dirGlobs) {
+        $items = Get-Item -Path $glob -ErrorAction SilentlyContinue | Sort-Object FullName -Descending
+        foreach ($item in $items) {
+            $hit = Test-PythonCandidate -Exe $item.FullName
+            if ($hit) { return $hit }
         }
     }
     return $null
@@ -45,12 +90,13 @@ if ($needVenv) {
         if (!$sysPy) {
             Write-Host ''
             Write-Host '未检测到 Python 3.10 及以上版本。' -ForegroundColor Red
-            Write-Host '请先安装 Python 3.12（安装时务必勾选 "Add python.exe to PATH"）：'
+            Write-Host '请先安装 Python 3.12（安装时建议勾选 "Add python.exe to PATH"）：'
             Write-Host '  下载地址: https://www.python.org/downloads/'
             Write-Host '  或打开终端运行: winget install Python.Python.3.12'
             Write-Host ''
             throw 'Python 3.10+ is required.'
         }
+        Write-Host ('Using Python: ' + $sysPy.Exe + ' (' + $sysPy.Version + ')')
         & $sysPy.Exe @($sysPy.Args + @('-m', 'venv', $venv))
     }
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the Python environment.' }

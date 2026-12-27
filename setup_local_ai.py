@@ -36,16 +36,30 @@ def install_runtime():
     target = ROOT / '.runtime' / 'ollama'
     binary = target / 'ollama.exe'
     if not binary.exists():
-        release = requests.get(f'https://api.github.com/repos/ollama/ollama/releases/tags/{VERSION}', timeout=40)
-        release.raise_for_status()
-        asset = next(a for a in release.json()['assets'] if a['name'] == 'ollama-windows-amd64.zip')
-        size = asset['size']
+        asset_name = 'ollama-windows-amd64.zip'
+        download_url = f'https://github.com/ollama/ollama/releases/download/{VERSION}/{asset_name}'
+        expected = None
+        sums_resp = requests.get(f'https://github.com/ollama/ollama/releases/download/{VERSION}/sha256sum.txt', timeout=40)
+        if sums_resp.ok:
+            for line in sums_resp.text.splitlines():
+                parts_line = line.strip().split()
+                if len(parts_line) >= 2 and parts_line[-1].lstrip('./') == asset_name:
+                    expected = 'sha256:' + parts_line[0].lower()
+                    break
+        if not expected:
+            release = requests.get(f'https://api.github.com/repos/ollama/ollama/releases/tags/{VERSION}',
+                                   headers={'User-Agent': 'AutoStudy'}, timeout=40)
+            release.raise_for_status()
+            asset = next(a for a in release.json()['assets'] if a['name'] == asset_name)
+            download_url = asset['browser_download_url']
+            expected = asset.get('digest')
         cache = ROOT / '.bootstrap' / 'ollama-download'
         cache.mkdir(parents=True, exist_ok=True)
         chunk = 8 * 1024 * 1024
         # Resolve the official signed asset URL once. No credentials are involved.
-        response = requests.get(asset['browser_download_url'], stream=True, timeout=40)
+        response = requests.get(download_url, stream=True, timeout=40)
         response.raise_for_status()
+        size = int(response.headers['Content-Length'])
         url = response.url
         response.close()
 
