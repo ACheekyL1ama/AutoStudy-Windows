@@ -1,0 +1,21 @@
+# Local runtimes, virtual environments, offline wheels, and model weights
+.runtime/
+.venv/
+.bootstrap/
+wheels/
+data/
+
+# Node.js dependencies
+node_modules/
+AutoStudy/node_modules/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
